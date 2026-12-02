@@ -120,8 +120,10 @@ test('long text never spills: rows get terser as the band narrows', async ($, on
     for (const cols of [50, 70, 100, 140, 220]) {
       for (const surface of ['terminal', 'desktop'] as const) {
         const ui = await $.ui.mount({ plugin: 'kibbles', surface, component: 'AbovePrompt', props: props(cols, true) })
-        // Mascot 8 + gap 1 + label 9 + gap 1, then the bar (at least 8 cells).
-        const textRoom = cols - 8 - 1 - 9 - 1 - 8
+        // Mascot 8 + gap 1 + label 9 + gap 1, then the bar (at least 8 cells);
+        // the app fits ~15% more letters than cells, mobile ~10% fewer.
+        const factor = surface === 'desktop' ? 1.15 : 1
+        const textRoom = Math.floor((cols - 8 - 1 - 9 - 1 - 8) * factor)
         for (const re of [/% /, /^ \d+\/\d+/, /k task|k this task|^ 30k/]) {
           const t = (await ui.find({ type: 'Text', text: re }))?.text ?? ''
           expect(t.length).toBeLessThanOrEqual(Math.max(8, textRoom))
@@ -203,4 +205,30 @@ test('bars are drawn from one cell shape in the app, so every bar ends at the sa
   expect(termBar.length).toBe(appBar.length)
   expect(termBar).toContain('░')
   await term.unmount()
+})
+
+test('with several helpers, the Task row lists every helper and its model when there is room', async ($, on) => {
+  const crowded = {
+    ...data,
+    steps: [], taskTokens: 29_100, mainTokens: 8_000, chatTokens: 45_900, helperSeq: 3, mainModel: 'opus',
+    helpers: [
+      { id: 'a', name: 'Research pricing pages', tokens: 9_100, calls: 6, status: 'done' as const, color: 0, model: 'haiku' },
+      { id: 'b', name: 'Write the copy', tokens: 4_200, calls: 3, status: 'done' as const, color: 1, model: 'haiku' },
+      { id: 'c', name: 'Build the landing pages', tokens: 6_000, calls: 4, status: 'running' as const, color: 2, model: 'sonnet' },
+    ],
+    isRunning: true,
+  }
+  on('state.get', () => ({ value: { value: crowded, version: 1 } }))
+  // About the width of a desktop app window (~100 cells).
+  // Wider windows keep each helper's model and tokens: tokens outrank long names.
+  for (const cols of [104, 140]) {
+    const ui = await $.ui.mount({ plugin: 'kibbles', surface: 'desktop', component: 'AbovePrompt', props: props(cols, true) })
+    const task = (await ui.find({ type: 'Text', text: /■ you/ }))?.text ?? ''
+    expect(task).not.toContain('more')
+    expect(task.match(/■/g)?.length).toBe(4)
+    expect(task).toContain('haiku ✓ 9.1k')
+    expect(task).toContain('haiku ✓ 4.2k')
+    expect(task).toContain('sonnet 6k')
+    await ui.unmount()
+  }
 })

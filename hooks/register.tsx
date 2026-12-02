@@ -717,10 +717,12 @@ export const register: Register = on => {
     // but always leave the text at least ~28 cells; narrow bands get short bars.
     const avail = Math.max(0, cols - MASCOT_COLS - 1 - LABEL - 1)
     const W = Math.max(8, Math.min(48, Math.floor(avail * 0.36), avail - 28))
-    // The text's room, with a margin for proportional fonts (desktop, mobile)
-    // whose letters can run wider than a terminal cell.
-    const proportional = e.surface !== 'terminal'
-    const room = Math.max(8, Math.floor((avail - W) * (proportional ? 0.88 : 1)) - 1)
+    // The text's room, in characters. A terminal cell is exactly one letter.
+    // In the desktop app a cell is ~11px but an average letter ~9px, so it
+    // holds about 15% more letters than cells; mobile is left a little short.
+    // Text is also clipped to its box, so a miss costs an ellipsis, not a spill.
+    const textFactor = e.surface === 'desktop' ? 1.15 : e.surface === 'mobile' ? 0.9 : 1
+    const room = Math.max(8, Math.floor((avail - W) * textFactor) - 1)
     const running = data.isRunning || e.props.isWorking
 
     const pctText = (n: number) => `${n.toFixed(n > 0 && n < 10 ? 1 : 0)}%`
@@ -854,15 +856,17 @@ export const register: Register = on => {
             progress: data.steps.some(isMine)
               ? `${data.steps.filter(s => s.status === 'completed' && isMine(s)).length}/${data.steps.filter(isMine).length}`
               : '',
+            activity: '',
             tokens: fmt(mainTokens),
           },
           ...helpers.map((h, i) => {
             const own = data.steps.filter(s => s.owner === h.id)
-            const progress = own.length > 0
-              ? `${own.filter(s => s.status === 'completed').length}/${own.length}`
-              : h.status === 'running' ? (h.calls > 0 ? `${h.calls} steps` : 'working') : ''
+            // Progress is the helper's own to-do count; with no list, what it is
+            // doing right now ("4 steps", "working") is shown instead.
+            const progress = own.length > 0 ? `${own.filter(s => s.status === 'completed').length}/${own.length}` : ''
+            const activity = own.length === 0 && h.status === 'running' ? (h.calls > 0 ? `${h.calls} steps` : 'working') : ''
             const state = h.status === 'done' ? '✓' : h.status === 'failed' ? '✗' : ''
-            return { key: h.id, color: helperColor(h, i), name: h.name, mark: state, model: h.model && h.model !== data.mainModel ? h.model : '', progress, tokens: fmt(h.tokens) }
+            return { key: h.id, color: helperColor(h, i), name: h.name, mark: state, model: h.model && h.model !== data.mainModel ? h.model : '', progress, activity, tokens: fmt(h.tokens) }
           }),
         ]
       : []
@@ -870,9 +874,13 @@ export const register: Register = on => {
       entries.flatMap(x => {
         // "you" is always named, so the blue in the bars is never a mystery.
         const name = x.key === 'you' ? 'you' : nameMax > 0 ? clip(x.name, Math.max(nameMax, 3)) : ''
-        // The helper's model shows when it is not the main one's: "· haiku".
-        const label = [name, x.model ? `· ${x.model}` : '', x.mark, x.progress].filter(Boolean).join(' ')
-        const text = withTokens ? (label ? `${label} · ${x.tokens}` : x.tokens) : label || x.tokens
+        // The helper's model shows when it is not the main one's: "· haiku",
+        // or just "haiku" once the name is dropped.
+        // "4 steps" is only worth room when the helper is named.
+        const activity = nameMax > 0 ? x.activity : ''
+        const label = [name, x.model ? (name ? `· ${x.model}` : x.model) : '', x.mark, x.progress, activity].filter(Boolean).join(' ')
+        const dot = nameMax > 0 ? ' ·' : ''
+        const text = withTokens ? (label ? `${label}${dot} ${x.tokens}` : x.tokens) : label || x.tokens
         return [
           { t: '  ■', color: x.color },
           { t: ` ${text}`, dim: true },
@@ -891,14 +899,18 @@ export const register: Register = on => {
         room,
       )
     } else if (hasHelpers) {
+      // Fullest first. Tokens outrank names: a helper's model and usage are
+      // kept when long names have to go.
       const tiers: Part[][] = [
         [head, ...timer, ...routed, ...entryParts(24, true)],
         [head, ...timer, ...entryParts(24, true)],
+        [head, ...timer, ...entryParts(16, true)],
         [head, ...timer, ...entryParts(12, true)],
         [head, ...entryParts(12, true)],
         [head, ...entryParts(8, true)],
-        [head, ...entryParts(8, false)],
+        [head, ...timer, ...entryParts(0, true)],
         [head, ...entryParts(0, true)],
+        [head, ...entryParts(8, false)],
         [head, ...entryParts(0, false)],
       ]
       taskText = tiers.find(v => partsLen(v) <= room) ?? []
